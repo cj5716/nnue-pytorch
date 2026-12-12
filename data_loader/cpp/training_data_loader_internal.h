@@ -86,6 +86,7 @@ struct SparseBatch final {
     float* is_white;
     float* outcome;
     float* score;
+    float* sample_weight;
     int    num_active_white_features;
     int    num_active_black_features;
     int    max_active_features;

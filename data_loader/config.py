@@ -53,6 +53,10 @@ class DataloaderSkipConfig:
     """Positions whose |score| is at least this are kept with probability `decided_accept`. 0 = disabled."""
     decided_accept: float = 0.3
     """Acceptance probability for positions at or above `decided_score`."""
+    score_change_threshold: int = 0
+    """Boost samples when the raw eval changes by at least this many centipawns from the previous game position; 0 disables it."""
+    score_change_weight: float = 1.0
+    """Multiplicative loss weight for samples meeting `score_change_threshold`."""
 
 
 @dataclass
@@ -136,6 +140,8 @@ class CDataloaderSkipConfig(ctypes.Structure):
         ("tree_sample_accept", ctypes.c_double),
         ("decided_score", ctypes.c_int),
         ("decided_accept", ctypes.c_double),
+        ("score_change_threshold", ctypes.c_int),
+        ("score_change_weight", ctypes.c_double),
     ]
 
     def __init__(self, config: DataloaderSkipConfig):
@@ -163,6 +169,8 @@ class CDataloaderSkipConfig(ctypes.Structure):
             tree_sample_accept=config.tree_sample_accept,
             decided_score=config.decided_score,
             decided_accept=config.decided_accept,
+            score_change_threshold=config.score_change_threshold,
+            score_change_weight=config.score_change_weight,
         )
 
 
