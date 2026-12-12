@@ -580,7 +580,7 @@ SparseBatch::SparseBatch(const IFeatureExtractor&               fs,
     max_active_features       = fs.max_active_features();
     num_active_white_features = 0;
     num_active_black_features = 0;
-    const std::size_t floats  = std::size_t(size) * 4;
+    const std::size_t floats  = std::size_t(size) * 3;
     const std::size_t ints    = packed_capacity(size, max_active_features);
 
     if (m_buffer_pool)
@@ -597,7 +597,6 @@ SparseBatch::SparseBatch(const IFeatureExtractor&               fs,
     is_white = m_float_block;
     outcome  = m_float_block + size;
     score    = m_float_block + 2 * size;
-    sample_weight = m_float_block + 3 * size;
     packed   = m_int_block;
 
     // Black IDs and layer-stack indices are parked in the tail of the buffer
@@ -632,7 +631,7 @@ SparseBatch::~SparseBatch() {
     {
         m_buffer_pool->release(
           {std::unique_ptr<float[]>(m_float_block), std::unique_ptr<int[]>(m_int_block)},
-          std::size_t(size) * 4, packed_capacity(size, max_active_features));
+          std::size_t(size) * 3, packed_capacity(size, max_active_features));
     }
     else
     {
@@ -646,7 +645,6 @@ void SparseBatch::fill_targets(int i, const TrainingDataEntry& e) {
     // Search-tree samples have no result: outcome 2 makes the loss use the score alone.
     outcome[i]  = e.ply == TREE_SAMPLE_PLY ? 2.0f : (e.result + 1.0f) / 2.0f;
     score[i]    = e.score;
-    sample_weight[i] = e.sample_weight;
 }
 
 void SparseBatch::unpack_into_padding(int* dense) const {
@@ -1036,8 +1034,6 @@ std::function<bool(const TrainingDataEntry&)> make_skip_predicate(DataloaderSkip
             target_pc_weights_lut, target_pc_weights_total,
             early_ply_accept_prob = std::move(early_ply_accept_prob)](const TrainingDataEntry& e) {
         static constexpr int    VALUE_NONE = 32002;
-        e.sample_weight = 1.0f;
-
         if (e.ply == TREE_SAMPLE_PLY)
             return e.score == VALUE_NONE
                 || rng::get_thread_local_rng()() < tree_sample_skip_threshold;
@@ -1047,10 +1043,9 @@ std::function<bool(const TrainingDataEntry&)> make_skip_predicate(DataloaderSkip
         // to the same side to move (the perspective flips after every ply).
         static thread_local TrainingDataEntry previous_entry;
         static thread_local bool have_previous_entry = false;
-        if (config.score_change_threshold > 0 && e.score != VALUE_NONE
+        const bool score_change_boost = config.score_change_threshold > 0 && e.score != VALUE_NONE
             && have_previous_entry && isContinuation(previous_entry, e)
-            && std::abs(int(e.score) + int(previous_entry.score)) >= config.score_change_threshold)
-            e.sample_weight = static_cast<float>(std::max(1.0, config.score_change_weight));
+            && std::abs(int(e.score) + int(previous_entry.score)) >= config.score_change_threshold;
         previous_entry = e;
         have_previous_entry = e.score != VALUE_NONE;
 
@@ -1186,6 +1181,16 @@ std::function<bool(const TrainingDataEntry&)> make_skip_predicate(DataloaderSkip
         {
             return true;
         }
+
+        // Represent a relative loss-weight boost by probabilistically thinning
+        // non-qualifying samples before they enter the shuffle buffer. This
+        // keeps batches and the Python/native batch ABI unchanged.
+        if (config.score_change_threshold > 0 && !score_change_boost
+            && config.score_change_weight > 1.0
+            && prng() < static_cast<uint64_t>(
+                            (1.0 - 1.0 / config.score_change_weight)
+                            * static_cast<double>(~0ULL)))
+            return true;
 
         pc_history_passed[pc] += 1.0;
         pc_history_passed_total += 1.0;
