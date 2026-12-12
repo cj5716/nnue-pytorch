@@ -47,9 +47,7 @@ def remap_tablebase_score(
     return torch.where(is_mate, remapped_score, score)
 
 
-def calculate_sf_loss(
-    scorenet, score, outcome, loss_params, actual_lambda, sample_weight=None
-):
+def calculate_sf_loss(scorenet, score, outcome, loss_params, actual_lambda):
     score = remap_tablebase_score(
         score,
         base=loss_params.tb_remap_base,
@@ -81,8 +79,6 @@ def calculate_sf_loss(
     weights = 1 + (2.0**loss_params.w1 - 1) * torch.pow(
         (pf - 0.5) ** 2 * pf * (1 - pf), loss_params.w2
     )
-    if sample_weight is not None:
-        weights = weights * sample_weight
     loss = (loss * weights).sum() / weights.sum()
 
     return loss
@@ -411,7 +407,6 @@ class NNUE(nn.Module):
             _outcome,
             _score,
             layer_stack_indices,
-            _sample_weight,
         ) = batch
         scorenet = self.model(
             us,
@@ -458,7 +453,7 @@ class NNUE(nn.Module):
         self.current_lambda = actual_lambda.detach()
 
         sf_loss = self._sf_loss_fn(
-            scorenet, score, outcome, self.config.loss_params, actual_lambda, batch[-1]
+            scorenet, score, outcome, self.config.loss_params, actual_lambda
         )
 
         return sf_loss

@@ -54,9 +54,9 @@ class DataloaderSkipConfig:
     decided_accept: float = 0.3
     """Acceptance probability for positions at or above `decided_score`."""
     score_change_threshold: int = 0
-    """Boost samples when the raw eval changes by at least this many centipawns from the previous game position; 0 disables it."""
+    """Raw eval swing threshold in centipawns for the relative score-change boost; 0 disables it."""
     score_change_weight: float = 1.0
-    """Multiplicative loss weight for samples meeting `score_change_threshold`."""
+    """Relative boost for qualifying samples, implemented by probabilistically thinning other samples. Values above 1 enable the boost."""
 
 
 @dataclass

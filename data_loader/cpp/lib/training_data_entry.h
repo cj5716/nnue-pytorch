@@ -51,8 +51,6 @@ namespace binpack {
         std::int16_t score;
         std::uint16_t ply;
         std::int16_t result;
-        // Runtime-only loss multiplier; not part of the binpack format.
-        mutable float sample_weight = 1.0f;
 
         [[nodiscard]] bool isValid() const
         {

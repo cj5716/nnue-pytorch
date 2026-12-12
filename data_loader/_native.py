@@ -22,7 +22,6 @@ class SparseBatch(ctypes.Structure):
         ("is_white", ctypes.POINTER(ctypes.c_float)),
         ("outcome", ctypes.POINTER(ctypes.c_float)),
         ("score", ctypes.POINTER(ctypes.c_float)),
-        ("sample_weight", ctypes.POINTER(ctypes.c_float)),
         ("num_active_white_features", ctypes.c_int),
         ("num_active_black_features", ctypes.c_int),
         ("max_active_features", ctypes.c_int),
@@ -42,15 +41,13 @@ class SparseBatch(ctypes.Structure):
         torch.Tensor,
         torch.Tensor,
         torch.Tensor,
-        torch.Tensor,
-        torch.Tensor,
     ]:
         size = self.size
         max_active = self.max_active_features
 
-        # is_white, outcome, score, sample_weight (4 * size floats)
+        # is_white, outcome, score (3 * size floats)
         float_block_cpu = torch.from_numpy(
-            np.ctypeslib.as_array(self.is_white, shape=(size * 4,))
+            np.ctypeslib.as_array(self.is_white, shape=(size * 3,))
         )
         float_block_gpu = copy_to_device(float_block_cpu, device, use_pinned_memory)
         int_block_gpu = move_indices(
@@ -60,7 +57,6 @@ class SparseBatch(ctypes.Structure):
         us = float_block_gpu[0:size].view(size, 1)
         outcome = float_block_gpu[size : 2 * size].view(size, 1)
         score = float_block_gpu[2 * size : 3 * size].view(size, 1)
-        sample_weight = float_block_gpu[3 * size : 4 * size].view(size, 1)
 
         white_indices = int_block_gpu[0 : size * max_active].view(size, max_active)
         black_indices = int_block_gpu[size * max_active : 2 * size * max_active].view(
@@ -92,7 +88,6 @@ class SparseBatch(ctypes.Structure):
             outcome,
             score,
             layer_stack_index,
-            sample_weight,
         )
 
 
