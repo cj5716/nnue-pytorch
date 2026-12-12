@@ -41,6 +41,7 @@ class SparseBatch(ctypes.Structure):
         torch.Tensor,
         torch.Tensor,
         torch.Tensor,
+        torch.Tensor,
     ]:
         size = self.size
         max_active = self.max_active_features
