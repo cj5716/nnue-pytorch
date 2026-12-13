@@ -913,7 +913,8 @@ FenBatch* FenBatchStream::next() {
 
 std::function<bool(const TrainingDataEntry&)> make_skip_predicate(DataloaderSkipConfig config) {
     const bool score_change_enabled =
-      config.score_change_threshold > 0 && config.score_change_weight > 1.0;
+      config.score_change_weight >= 0.0 && config.score_change_weight != 1.0;
+    const bool score_change_upweight = config.score_change_weight > 1.0;
 
     if (!config.filtered && !config.wld_filtered && config.random_fen_skipping <= 0
         && config.early_fen_skipping < 0 && config.soft_early_fen_skipping <= 0
@@ -1034,11 +1035,13 @@ std::function<bool(const TrainingDataEntry&)> make_skip_predicate(DataloaderSkip
       (1.0 - std::clamp(config.decided_accept, 0.0, 1.0)) * static_cast<double>(~0ULL));
     const uint64_t score_change_skip_threshold = score_change_enabled
       ? static_cast<uint64_t>(
-          (1.0 - 1.0 / config.score_change_weight) * static_cast<double>(~0ULL))
+          (1.0 - (score_change_upweight ? 1.0 / config.score_change_weight
+                                        : config.score_change_weight))
+          * static_cast<double>(~0ULL))
       : 0;
 
     return [config, random_skip_threshold, tree_sample_skip_threshold, decided_skip_threshold,
-            score_change_enabled, score_change_skip_threshold,
+            score_change_enabled, score_change_upweight, score_change_skip_threshold,
             target_pc_weights_lut, target_pc_weights_total,
             early_ply_accept_prob = std::move(early_ply_accept_prob)](const TrainingDataEntry& e) {
         static constexpr int    VALUE_NONE = 32002;
@@ -1047,33 +1050,15 @@ std::function<bool(const TrainingDataEntry&)> make_skip_predicate(DataloaderSkip
 
         if (e.ply == TREE_SAMPLE_PLY)
         {
-            // Search-tree samples have no game history and never qualify for the
-            // score-change boost, so apply the same thinning rate to preserve
-            // their relative weight against non-qualifying game positions.
+            // Search-tree samples have no game history and never qualify for
+            // score-change reweighting; thin them only when upweighting swings.
             if (score_change_enabled)
                 have_previous_entry = false;
             auto& prng = rng::get_thread_local_rng();
             return e.score == VALUE_NONE
                 || prng() < tree_sample_skip_threshold
-                || (score_change_enabled && prng() < score_change_skip_threshold);
+                || (score_change_upweight && prng() < score_change_skip_threshold);
         }
-
-        // The binpack decoder visits positions in game order before shuffling.
-        // Always track the immediate predecessor ply for valid scores, while
-        // deferring the expensive isContinuation() check until cheaper filters pass.
-        struct PrevEntryGuard {
-            const TrainingDataEntry& cur;
-            bool                     enabled;
-            bool                     valid = false;
-            ~PrevEntryGuard() {
-                if (enabled)
-                {
-                    if (valid)
-                        previous_entry = cur;
-                    have_previous_entry = valid;
-                }
-            }
-        } prev_guard{e, score_change_enabled};
 
         static thread_local int last_ply   = -1;
         static thread_local int last_score = VALUE_NONE;
@@ -1088,14 +1073,32 @@ std::function<bool(const TrainingDataEntry&)> make_skip_predicate(DataloaderSkip
 
         last_ply = e.ply;
 
-        if (e.score == VALUE_NONE)
+        if (e.score == VALUE_NONE || skip_placeholder_zero)
+        {
+            if (score_change_enabled)
+                have_previous_entry = false;
             return true;
-        if (skip_placeholder_zero)
-            return true;
+        }
 
         // Only update if valid score.
-        last_score       = e.score;
-        prev_guard.valid = true;
+        last_score = e.score;
+
+        // The binpack decoder visits positions in game order before shuffling.
+        // Snapshot the immediate predecessor only on candidate swings, deferring
+        // isContinuation() until cheaper position filters pass.
+        bool              possible_score_change = false;
+        TrainingDataEntry prev_candidate;
+        if (score_change_enabled)
+        {
+            possible_score_change = have_previous_entry && previous_entry.result == -e.result
+                                 && previous_entry.ply + 1 == e.ply
+                                 && std::abs(int(e.score) + int(previous_entry.score))
+                                      >= config.score_change_threshold;
+            if (possible_score_change)
+                prev_candidate = previous_entry;
+            previous_entry      = e;
+            have_previous_entry = true;
+        }
 
         // Hard Early Ply Filter
         if (e.ply <= config.early_fen_skipping)
@@ -1137,15 +1140,15 @@ std::function<bool(const TrainingDataEntry&)> make_skip_predicate(DataloaderSkip
             }
         }
 
-        // Represent a relative loss-weight boost by probabilistically thinning
-        // non-qualifying samples before the piece-count filter and shuffle buffer.
-        // This keeps the piece-count spline intact and avoids changing the ABI.
+        // Represent a relative weight by probabilistically thinning the heavier
+        // group before the piece-count filter and shuffle buffer. This keeps the
+        // piece-count spline intact and avoids changing the ABI.
         if (score_change_enabled)
         {
-            const bool score_change_boost = have_previous_entry && isContinuation(previous_entry, e)
-                && std::abs(int(e.score) + int(previous_entry.score))
-                     >= config.score_change_threshold;
-            if (!score_change_boost && prng() < score_change_skip_threshold)
+            const bool score_change_match =
+              possible_score_change && isContinuation(prev_candidate, e);
+            if (score_change_match != score_change_upweight
+                && (config.score_change_weight == 0.0 || prng() < score_change_skip_threshold))
                 return true;
         }
 
